@@ -1,0 +1,92 @@
+// The C interface. The caller owns every array, so nothing here outlives a call, and calls on
+// different arrays may run at the same time. Each entry answers 0 or the number of the problem; a trap
+// also answers 0, so read blood_last_trap_code after every call.
+namespace edge2.library
+
+/// Read a tree. With n = text bytes / 4 + 1, `parents`, `lengths` and `tip_nodes` have room for n
+/// values, and `names` for as many bytes as the text. The names are written one after the other with a
+/// line feed after each. `counts` becomes {nodes, tips, bytes of names}, or {offset of the problem, 0, 0}.
+@export("edge2_parse")
+pub fn parse(text: [u8], mut parents: [u32], mut lengths: [f64], mut tip_nodes: [u32], mut names: [u8], mut counts: [u64]) -> u32 {
+    assert counts.len() == 3
+    counts[1] = 0
+    counts[2] = 0
+    let tree = edge2.parse(text) catch {
+        edge2.ParseError { problem, offset } => {
+            counts[0] = offset
+            return problem_code(problem)
+        }
+    }
+    let nodes = tree.parents.len()
+    let tips = tree.tip_nodes.len()
+    assert std.slice.copy_from(mut parents, tree.parents) == nodes
+    assert std.slice.copy_from(mut lengths, tree.lengths) == nodes
+    assert std.slice.copy_from(mut tip_nodes, tree.tip_nodes) == tips
+    counts[0] = nodes
+    counts[1] = tips
+    counts[2] = write_names(text, tree.names, mut names)
+    0
+}
+
+/// `edge2.plan`: `plan` has room for 3 x nodes + 1 words, and `count` becomes the number used.
+@export("edge2_plan")
+pub fn plan(parents: [u32], lengths: [f64], tip_nodes: [u32], mut words: [u64], mut count: [u64]) -> u32 {
+    assert count.len() == 1
+    try {
+        count[0] = edge2.plan(parents, lengths, tip_nodes, mut words)?
+        0
+    } catch { problem => score_code(problem) }
+}
+
+/// `edge2.score` on row-major draws x tips matrices. `plan` is what `edge2_plan` wrote, cut to its
+/// count.
+@export("edge2_score")
+pub fn score(plan: [u64], risks: [f64], mut ed2: [f64], mut edge2_scores: [f64]) -> u32 {
+    try {
+        edge2.score(plan, risks, mut ed2, mut edge2_scores)?
+        0
+    } catch { problem => score_code(problem) }
+}
+
+/// A name and its line feed always fit where the text had the name and a colon.
+priv fn write_names(text: [u8], names: [edge2.Name], mut out: [u8]) -> u64 {
+    let at: u64 = 0
+    for name in names {
+        let start = name.start.to_u64()
+        let length = name.end.to_u64() - start
+        if length <= 16 && start + 16 <= text.len() && at + 16 <= out.len() {
+            // What this writes past the name is overwritten by the next one.
+            std.simd.u8x16.load(text, start).store(mut out, at)
+        } else {
+            for i in 0..length { out[at + i] = text[start + i] }
+        }
+        out[at + length] = '\n'
+        at += length + 1
+    }
+    at
+}
+
+priv fn score_code(problem: edge2.ScoreError) -> u32 {
+    match problem {
+        .BadShape => 1
+        .BadTopology => 2
+        .BadLength => 3
+        .BadRisk => 4
+    }
+}
+
+priv fn problem_code(problem: edge2.Problem) -> u32 {
+    match problem {
+        .TooLarge => 1
+        .UnexpectedEnd => 2
+        .UnexpectedByte => 3
+        .UnsupportedLabel => 4
+        .EmptyTipName => 5
+        .MissingLength => 6
+        .BadLength => 7
+        .CrownStem => 8
+        .TooFewTips => 9
+        .DuplicateTip => 10
+        .TrailingText => 11
+    }
+}

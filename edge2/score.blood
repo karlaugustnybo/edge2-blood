@@ -1,0 +1,296 @@
+// ED2 and EDGE2 in time linear in the tree, for many draws of extinction risk.
+namespace edge2
+
+/// The words of a plan before its joins, and the words of a join.
+const HEADER_WORDS: u64 = 1
+const JOIN_WORDS: u64 = 3
+/// Draws scored side by side. Each join waits on its neighbour's result, so one draw at a time leaves
+/// most of the processor idle.
+const LANES: u64 = 8
+
+@derive(Copy, Eq, Show)
+pub enum ScoreError {
+    BadShape
+    BadTopology
+    BadLength
+    BadRisk
+}
+
+/// The words `plan` needs for a tree.
+pub fn plan_words(nodes: u64) -> u64 { HEADER_WORDS + JOIN_WORDS * nodes }
+
+/// Check a tree of the form `parse` gives and turn it into the steps that scoring takes, so that
+/// neither is repeated for each call. Answers the number of words used.
+///
+/// A plan is a list of joins of two clades each, parents first. A node with more children becomes a
+/// chain of joins with branches of length 0 between them, which changes no score, and a node with one
+/// child is joined with an empty clade of its own. The clades are numbered: the tips from 0, then the
+/// joins, then the empty ones, so there are 2 x joins + 1. The first word is the number of tips, and each join takes three: its two clades
+/// (the second in the high half) and the lengths of the branches above them.
+pub fn plan(parents: [u32], lengths: [f64], tip_nodes: [u32], mut words: [u64]) -> u64 fails { ScoreError } {
+    let nodes = parents.len()
+    let (child_counts, levels) = check_tree(parents, lengths, tip_nodes)?
+    if words.len() < plan_words(nodes) { fail .BadShape }
+    // Joins that follow one another should not wait on one another, so they go level by level. Here
+    // stands the first join that a level still has free.
+    let level_joins: Vec<u32> = Vec.filled(nodes + 1, 0)
+    for node in 0..nodes { level_joins[levels[node].to_u64() + 1] += joins_of(child_counts[node]) }
+    for level in 0..nodes { level_joins[level + 1] += level_joins[level] }
+    let joins = level_joins[nodes].to_u64()
+    let tips = tip_nodes.len()
+    let empty = tips + joins
+    words[0] = tips
+    // The join that takes a node's next child. The joins of one node stand together.
+    let next_join: Vec<u32> = Vec.filled(nodes, 0)
+    level_joins[0] = joins_of(child_counts[0])
+    let seen: Vec<u32> = Vec.filled(nodes, 0)
+    let tip: u64 = 0
+    for node in 1..nodes {
+        let clade = tip
+        if child_counts[node] == 0 {
+            tip += 1
+        } else {
+            let level = levels[node].to_u64()
+            next_join[node] = level_joins[level]
+            level_joins[level] += joins_of(child_counts[node])
+            clade = tips + next_join[node].to_u64()
+        }
+        let parent = parents[node].to_u64()
+        let count = child_counts[parent]
+        seen[parent] += 1
+        let join = next_join[parent].to_u64()
+        let at = HEADER_WORDS + JOIN_WORDS * join
+        if seen[parent] == count && count > 1 {
+            words[at] = (words[at] & 4_294_967_295) | (clade << 32)
+            words[at + 2] = lengths[node].to_bits()
+            continue
+        }
+        words[at + 1] = lengths[node].to_bits()
+        words[at + 2] = 0
+        if count == 1 {
+            words[at] = clade | (empty << 32)
+            empty += 1
+            continue
+        }
+        // The other side is the rest of the chain. The last child takes that place in the last join.
+        words[at] = clade | ((tips + join + 1) << 32)
+        if seen[parent] + 1 < count { next_join[parent] += 1 }
+    }
+    HEADER_WORDS + JOIN_WORDS * joins
+}
+
+/// The joins that a node with this many children takes.
+@inline(always)
+priv fn joins_of(children: u32) -> u32 { if children > 1 { children - 1 } else { children } }
+
+/// Score each row of `risks`, a draws x tips matrix in the order of `tip_nodes`, into the matrices
+/// `ed2` and `edge2` of the same shape. Nothing is written if the plan or a risk is refused.
+///
+/// The ED2 of a tip is the sum over the branches above it, its own included and the crown stem not,
+/// of the branch's length times the product of the risks of the other tips below that branch.
+pub fn score(plan: [u64], risks: [f64], mut ed2: [f64], mut edge2: [f64]) fails { ScoreError } {
+    if plan.len() <= HEADER_WORDS || (plan.len() - HEADER_WORDS) % JOIN_WORDS != 0 { fail .BadShape }
+    let tips = plan[0]
+    if tips < 2 || tips > plan.len() || risks.len() % tips != 0 { fail .BadShape }
+    if ed2.len() != risks.len() || edge2.len() != risks.len() { fail .BadShape }
+    if !risks_are_valid(risks) { fail .BadRisk }
+    let joins = plan[HEADER_WORDS..]
+    let draws = risks.len() / tips
+    let first: u64 = 0
+    if draws >= 2 {
+        let clades: Vec<Lanes> = Vec.filled(2 * joins.len() / JOIN_WORDS + 1, Lanes.splat(1.0))
+        while first < draws {
+            // The last block goes back over draws already scored when it would not be full.
+            if first + LANES > draws { first = std.num.max(draws, LANES) - LANES }
+            let end = std.num.min(first + LANES, draws)
+            load_draws(risks[first * tips..end * tips], tips, mut clades)
+            score_draws(joins, tips, mut clades)
+            store_draws(clades, risks[first * tips..end * tips], tips, mut ed2[first * tips..end * tips], mut edge2[first * tips..end * tips])
+            first = end
+        }
+    } else if draws == 1 {
+        score_draw(joins, risks, mut ed2, mut edge2)
+    }
+}
+
+/// Written so that NaN is refused too.
+priv fn risks_are_valid(risks: [f64]) -> bool {
+    let at: u64 = 0
+    let valid = std.simd.boolx4.splat(true)
+    while at + 4 <= risks.len() {
+        let four = std.simd.f64x4.load_slice(risks, at)
+        valid = valid & (four >= 0.0) & (four <= 1.0)
+        at += 4
+    }
+    let rest_valid = true
+    for i in at..risks.len() { rest_valid = rest_valid && risks[i] >= 0.0 && risks[i] <= 1.0 }
+    valid.all() && rest_valid
+}
+
+@derive(Copy)
+priv struct Lanes {
+    low: simd<f64, 4>
+    high: simd<f64, 4>
+}
+
+@inline(always)
+priv fn Lanes.splat(value: f64) -> Lanes { Lanes { low: std.simd.f64x4.splat(value), high: std.simd.f64x4.splat(value) } }
+
+@inline(always)
+priv fn Lanes.times(a: Lanes, b: Lanes) -> Lanes { Lanes { low: a.low * b.low, high: a.high * b.high } }
+
+@inline(always)
+priv fn Lanes.plus(a: Lanes, b: Lanes) -> Lanes { Lanes { low: a.low + b.low, high: a.high + b.high } }
+
+@inline(always)
+priv fn Lanes.half(lanes: Lanes, half: u64) -> simd<f64, 4> { if half == 0 { lanes.low } else { lanes.high } }
+
+@inline(always)
+priv fn Lanes.set_half(mut lanes: Lanes, half: u64, values: simd<f64, 4>) { if half == 0 { lanes.low = values } else { lanes.high = values } }
+
+/// Turn up to eight rows of risks into one entry per tip. Lanes without a row repeat the last one.
+priv fn load_draws(risks: [f64], tips: u64, mut clades: [Lanes]) {
+    for half in 0..2 {
+        let starts = row_starts(risks.len(), tips, half)
+        let (a, b, c, d) = (starts[0], starts[1], starts[2], starts[3])
+        let tip: u64 = 0
+        while tip + 4 <= tips {
+            let turned = turn(
+                std.simd.f64x4.load_slice(risks, a + tip), std.simd.f64x4.load_slice(risks, b + tip),
+                std.simd.f64x4.load_slice(risks, c + tip), std.simd.f64x4.load_slice(risks, d + tip),
+            )
+            for i in 0..4 { clades[tip + i].set_half(half, turned[i]) }
+            tip += 4
+        }
+        for rest in tip..tips {
+            clades[rest].set_half(half, std.simd.f64x4.from_array([risks[a + rest], risks[b + rest], risks[c + rest], risks[d + rest]]))
+        }
+    }
+}
+
+/// The way back. A lane that repeats a row writes the same scores to it once more.
+priv fn store_draws(clades: [Lanes], risks: [f64], tips: u64, mut ed2: [f64], mut edge2: [f64]) {
+    for half in 0..2 {
+        let starts = row_starts(risks.len(), tips, half)
+        let tip: u64 = 0
+        while tip + 4 <= tips {
+            let turned = turn(clades[tip].half(half), clades[tip + 1].half(half), clades[tip + 2].half(half), clades[tip + 3].half(half))
+            for i in 0..4 {
+                let at = starts[i] + tip
+                turned[i].store_slice(mut ed2, at);
+                (turned[i] * std.simd.f64x4.load_slice(risks, at)).store_slice(mut edge2, at)
+            }
+            tip += 4
+        }
+        for rest in tip..tips {
+            let values = clades[rest].half(half).to_array()
+            for i in 0..4 {
+                let at = starts[i] + rest
+                ed2[at] = values[i]
+                edge2[at] = values[i] * risks[at]
+            }
+        }
+    }
+}
+
+/// Where the rows of four lanes start.
+priv fn row_starts(size: u64, tips: u64, half: u64) -> [u64; 4] {
+    let last = size / tips - 1
+    let first = 4 * half;
+    [std.num.min(first, last) * tips, std.num.min(first + 1, last) * tips, std.num.min(first + 2, last) * tips, std.num.min(first + 3, last) * tips]
+}
+
+/// Rows to columns.
+@inline(always)
+priv fn turn(a: simd<f64, 4>, b: simd<f64, 4>, c: simd<f64, 4>, d: simd<f64, 4>) -> [simd<f64, 4>; 4] {
+    [
+        std.simd.f64x4.from_array([a.lane(0), b.lane(0), c.lane(0), d.lane(0)]),
+        std.simd.f64x4.from_array([a.lane(1), b.lane(1), c.lane(1), d.lane(1)]),
+        std.simd.f64x4.from_array([a.lane(2), b.lane(2), c.lane(2), d.lane(2)]),
+        std.simd.f64x4.from_array([a.lane(3), b.lane(3), c.lane(3), d.lane(3)]),
+    ]
+}
+
+/// Eight draws, whose risks stand at the tips in `clades`. Leaves each clade's own ED2, as if it were a
+/// single tip, in its place.
+///
+/// On the way up a clade gets the product of the risks in it. On the way down it sees the branches above
+/// its parent through the risk of its one sibling. That is the only use of a product, so the scores can
+/// take the place of the products. No risk is ever divided by, so a risk of 0 needs no special case.
+priv fn score_draws(joins: [u64], tips: u64, mut clades: [Lanes]) {
+    let count = joins.len() / JOIN_WORDS
+    // The empty clades still hold the scores of the draws before.
+    for empty in tips + count..clades.len() { clades[empty] = Lanes.splat(1.0) }
+    let join = count
+    while join > 0 {
+        join -= 1
+        let (left, right) = clades_of(joins, join)
+        clades[tips + join] = clades[left].times(clades[right])
+    }
+    clades[tips] = Lanes.splat(0.0)
+    for join in 0..count {
+        let (left, right) = clades_of(joins, join)
+        let (above, left_risk, right_risk) = (clades[tips + join], clades[left], clades[right])
+        clades[left] = Lanes.splat(length_of(joins, join, 1)).plus(above.times(right_risk))
+        clades[right] = Lanes.splat(length_of(joins, join, 2)).plus(above.times(left_risk))
+    }
+}
+
+/// The same for a single draw.
+priv fn score_draw(joins: [u64], risks: [f64], mut ed2: [f64], mut edge2: [f64]) {
+    let tips = risks.len()
+    let count = joins.len() / JOIN_WORDS
+    let clades: Vec<f64> = Vec.filled(2 * count + 1, 1.0)
+    assert std.slice.copy_from(mut clades, risks) == tips
+    let join = count
+    while join > 0 {
+        join -= 1
+        let (left, right) = clades_of(joins, join)
+        clades[tips + join] = clades[left] * clades[right]
+    }
+    clades[tips] = 0.0
+    for join in 0..count {
+        let (left, right) = clades_of(joins, join)
+        let (above, left_risk, right_risk) = (clades[tips + join], clades[left], clades[right])
+        clades[left] = length_of(joins, join, 1) + above * right_risk
+        clades[right] = length_of(joins, join, 2) + above * left_risk
+    }
+    for tip in 0..tips {
+        ed2[tip] = clades[tip]
+        edge2[tip] = clades[tip] * risks[tip]
+    }
+}
+
+@inline(always)
+priv fn clades_of(joins: [u64], join: u64) -> (u64, u64) {
+    let both = joins[JOIN_WORDS * join];
+    (both & 4_294_967_295, both >> 32)
+}
+
+@inline(always)
+priv fn length_of(joins: [u64], join: u64, side: u64) -> f64 { std.f64.from_bits(joins[JOIN_WORDS * join + side]) }
+
+/// Check what `parse` promises, for callers that hand over their own arrays. Answers how many children
+/// each node has and how far it is from the root.
+priv fn check_tree(parents: [u32], lengths: [f64], tip_nodes: [u32]) -> (Vec<u32>, Vec<u32>) fails { ScoreError } {
+    let nodes = parents.len()
+    if lengths.len() != nodes || tip_nodes.len() < 2 || tip_nodes.len() >= nodes { fail .BadShape }
+    if parents[0] != NO_PARENT || lengths[0] != 0.0 { fail .BadTopology }
+    let child_counts: Vec<u32> = Vec.filled(nodes, 0)
+    let levels: Vec<u32> = Vec.filled(nodes, 0)
+    for node in 1..nodes {
+        let parent = parents[node].to_u64()
+        if parent >= node { fail .BadTopology }
+        if !lengths[node].is_finite() || lengths[node] < 0.0 { fail .BadLength }
+        child_counts[parent] += 1
+        levels[node] = levels[parent] + 1
+    }
+    let tip: u64 = 0
+    for node in 0..nodes {
+        if child_counts[node] != 0 { continue }
+        if tip >= tip_nodes.len() || tip_nodes[tip].to_u64() != node { fail .BadTopology }
+        tip += 1
+    }
+    if tip != tip_nodes.len() { fail .BadTopology };
+    (child_counts, levels)
+}

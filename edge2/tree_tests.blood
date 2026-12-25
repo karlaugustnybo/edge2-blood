@@ -1,0 +1,174 @@
+namespace edge2.tree_tests
+
+fn plan_of(tree: edge2.Tree) -> Vec<u64> fails { edge2.ScoreError } {
+    let words: Vec<u64> = Vec.filled(edge2.plan_words(tree.parents.len()), 0)
+    let used = edge2.plan(tree.parents, tree.lengths, tree.tip_nodes, mut words)?
+    words.truncate(used)
+    words
+}
+
+fn scores(newick: str, risks: [f64]) -> (Vec<f64>, Vec<f64>) fails { edge2.ParseError, edge2.ScoreError } {
+    let tree = edge2.parse(newick)?
+    let ed2: Vec<f64> = Vec.filled(risks.len(), 0.0)
+    let edge2_scores: Vec<f64> = Vec.filled(risks.len(), 0.0)
+    edge2.score(plan_of(tree)?, risks, mut ed2, mut edge2_scores)?;
+    (ed2, edge2_scores)
+}
+
+fn close(got: [f64], want: [f64]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if (got[i] - want[i]).abs() > 1e-12 { return false } }
+    true
+}
+
+fn problem(newick: str) -> Option<edge2.ParseError> {
+    try { let _ = edge2.parse(newick)?; .None } catch { edge2.ParseError { problem, offset } => .Some(edge2.ParseError { problem: problem, offset: offset }) }
+}
+
+fn refuses(newick: str, expected: edge2.Problem, offset: u64) -> bool {
+    problem(newick) == Option.Some(edge2.ParseError { problem: expected, offset: offset })
+}
+
+test "a shared branch counts by the other tips' risks" {
+    let (ed2, edge2_scores) = scores("((A:1,B:1):2,C:3):0;", [0.2, 0.4, 0.6])?
+    assert close(ed2, [1.8, 1.4, 3.0])
+    assert close(edge2_scores, [0.36, 0.56, 1.8])
+}
+
+test "a zero risk needs no division" {
+    let (ed2, edge2_scores) = scores("((A:1,B:1):2,C:3);", [0.0, 0.4, 0.6])?
+    assert close(ed2, [1.8, 1.0, 3.0])
+    assert edge2_scores[0] == 0.0
+}
+
+test "a polytomy multiplies every other sibling once" {
+    // Under the branch of length 10: A sees .3 * .5 * .7, B sees .2 * .5 * .7, and so on.
+    let (ed2, _) = scores("((A:1,B:1,C:1,D:1)clade:10,E:4)root:0;\n", [0.2, 0.3, 0.5, 0.7, 0.9])?
+    assert close(ed2, [2.05, 1.7, 1.42, 1.3, 4.0])
+}
+
+test "draws are scored one by one and a tip's own risk leaves its ED2 alone" {
+    let (ed2, _) = scores("((A:1,B:1):2,C:3);", [0.2, 0.4, 0.6, 1.0, 0.4, 0.6])?
+    assert close(ed2, [1.8, 1.4, 3.0, 1.8, 3.0, 3.0])
+}
+
+test "nodes with one child pass their branch on" {
+    let (ed2, _) = scores("((((A:1):2,B:1):4):8,(C:3):5);", [0.2, 0.4, 0.6])?
+    assert close(ed2, [7.8, 3.4, 8.0])
+}
+
+test "any number of draws gives the scores of one at a time" {
+    let newick = "(((A:1,B:2,C:3):2,(D:0.5):1):7,(E:1,F:9):4,G:3);"
+    for draws in [1u64, 2, 7, 8, 9, 15, 16, 17, 25] {
+        let risks: Vec<f64> = Vec.with_capacity(7 * draws)
+        for i in 0..7 * draws { risks.push((i * 37 % 101).to_f64() / 100.0) }
+        let (ed2, edge2_scores) = scores(newick, risks)?
+        for draw in 0..draws {
+            let row = 7 * draw
+            let (one_ed2, one_edge2) = scores(newick, risks[row..row + 7])?
+            assert ed2[row..row + 7] == one_ed2[..]
+            assert edge2_scores[row..row + 7] == one_edge2[..]
+        }
+    }
+}
+
+test "a name repeated among many is found where it first repeats" {
+    let text = std.bytes.Bytes.new()
+    text.push_byte('(')
+    for i in 0..1000u64 {
+        text.push_str("name")
+        text.push_u64(i)
+        text.push_str(":1,")
+    }
+    let repeat = text.len()
+    text.push_str("name500:1,name7:1);")
+    assert problem(text.to_str()?) == Option.Some(edge2.ParseError { problem: .DuplicateTip, offset: repeat })
+}
+
+test "a chain far deeper than any call stack is read and scored" {
+    let depth: u64 = 200_000
+    let text = std.bytes.Bytes.new()
+    for _ in 0..depth { text.push_byte('(') }
+    text.push_str("t:1")
+    for i in 0..depth {
+        text.push_str(",s")
+        text.push_u64(i)
+        text.push_str(":1)")
+        if i + 1 < depth { text.push_str(":1") }
+    }
+    text.push_byte(';')
+    let tree = edge2.parse(text)?
+    assert tree.tip_nodes.len() == depth + 1
+    let risks: Vec<f64> = Vec.filled(depth + 1, 1.0)
+    let ed2: Vec<f64> = Vec.filled(depth + 1, 0.0)
+    let other: Vec<f64> = Vec.filled(depth + 1, 0.0)
+    edge2.score(plan_of(tree)?, risks, mut ed2, mut other)?
+    // With every risk 1 a tip's ED2 is its distance from the root.
+    assert ed2[0] == depth.to_f64()
+    assert ed2[depth] == 1.0
+}
+
+test "malformed trees are refused where they go wrong" {
+    assert refuses("", .UnexpectedEnd, 0)
+    assert refuses("(A:1,B:1)", .UnexpectedEnd, 9)
+    assert refuses("(A:1,B:1", .UnexpectedEnd, 8)
+    assert refuses("(A:1,B:1));", .UnexpectedByte, 9)
+    assert refuses("(A:1,B:1;", .UnexpectedByte, 8)
+    assert refuses("(A:1,:1);", .EmptyTipName, 5)
+    assert refuses("(A:1,);", .EmptyTipName, 5)
+    assert refuses("(A:1,B);", .MissingLength, 6)
+    assert refuses("(A:1,B:-1);", .BadLength, 7)
+    assert refuses("(A:1,B:1e999);", .BadLength, 7)
+    assert refuses("(A:1,B:);", .BadLength, 7)
+    assert refuses("(A:1,B:1.2.3);", .BadLength, 7)
+    assert refuses("(A:1e308,B:1e308);", .BadLength, 10)
+    assert refuses("(A:1,B:nan);", .BadLength, 7)
+    assert refuses("(A:1,B:1):5;", .CrownStem, 10)
+    assert refuses("(A:1);", .TooFewTips, 5)
+    assert refuses("(A:1,(B:1,A:2):1);", .DuplicateTip, 10)
+    assert refuses("(A:1,B:1);(C:1,D:1);", .TrailingText, 10)
+    assert refuses("(A:1,'B c':1);", .UnsupportedLabel, 5)
+    assert refuses("(A:1,B[x]:1);", .UnsupportedLabel, 6)
+    assert refuses("(A:1, B:1);", .UnsupportedLabel, 5)
+}
+
+fn plan_refusal(parents: [u32], lengths: [f64], tips: [u32]) -> Option<edge2.ScoreError> {
+    let words: Vec<u64> = Vec.filled(edge2.plan_words(parents.len()), 0)
+    try { let _ = edge2.plan(parents, lengths, tips, mut words)?; .None } catch { e => .Some(e) }
+}
+
+fn score_refusal(risks: [f64], mut out: [f64]) -> Option<edge2.ScoreError> {
+    let other: Vec<f64> = Vec.filled(out.len(), 0.0)
+    try {
+        edge2.score(plan_of(edge2.parse("((A:1,B:1):2,C:3);")?)?, risks, mut out, mut other)?;
+        .None
+    } catch {
+        edge2.ParseError { .. } => { assert false; .None }
+        e => .Some(e)
+    }
+}
+
+test "arrays that are no tree are refused" {
+    let root = edge2.NO_PARENT
+    let lengths = [0.0f64, 2.0, 1.0, 1.0, 3.0]
+    assert plan_refusal([root, 0, 1, 1, 0], lengths, [2, 3, 4]) == .None
+    assert plan_refusal([root, 0, 3, 1, 0], lengths, [2, 3, 4]) == .Some(.BadTopology)
+    assert plan_refusal([root, 0, 1, 2, 0], lengths, [2, 3, 4]) == .Some(.BadTopology)
+    assert plan_refusal([root, 0, 1, 1, 0], lengths, [2, 4, 3]) == .Some(.BadTopology)
+    assert plan_refusal([root, 0, 1, 1, 0], lengths[..4], [2, 3, 4]) == .Some(.BadShape)
+    assert plan_refusal([root, 0, 1, 1, 0], [0.0, 2.0, 1.0, -1.0, 3.0], [2, 3, 4]) == .Some(.BadLength)
+    assert plan_refusal([root, 0, 1, 1, 0], [0.0, 2.0, 1.0, std.f64.INFINITY, 3.0], [2, 3, 4]) == .Some(.BadLength)
+}
+
+test "risks that do not fit are refused before anything is written" {
+    let out: Vec<f64> = Vec.filled(3, 7.0)
+    assert score_refusal([0.1, 0.2, 1.0000001], mut out) == .Some(.BadRisk)
+    assert score_refusal([0.1, 0.2, -0.0000001], mut out) == .Some(.BadRisk)
+    assert score_refusal([0.1, 0.2, std.f64.NAN], mut out) == .Some(.BadRisk)
+    assert score_refusal([0.1, 0.2], mut out) == .Some(.BadShape)
+    let six: Vec<f64> = Vec.filled(6, 7.0)
+    assert score_refusal([0.1, 0.2, 0.3, 0.1, std.f64.NAN, 0.3], mut six) == .Some(.BadRisk)
+    assert out == [7.0, 7.0, 7.0]
+    assert six == [7.0, 7.0, 7.0, 7.0, 7.0, 7.0]
+    assert score_refusal([0.0, 1.0, 0.3], mut out) == .None
+}

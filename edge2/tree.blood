@@ -1,0 +1,242 @@
+// Newick text to a flat tree. Nodes are numbered in the order they open, so a parent always comes
+// before its children and every later pass is a plain loop over arrays, whatever the depth.
+namespace edge2
+
+/// The bytes one tree may take.
+pub const NEWICK_BYTES_MAX: u64 = 268_435_456
+/// The parent of the root.
+pub const NO_PARENT: u32 = 4_294_967_295
+
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    TooLarge
+    UnexpectedEnd
+    UnexpectedByte
+    UnsupportedLabel
+    EmptyTipName
+    MissingLength
+    BadLength
+    CrownStem
+    TooFewTips
+    DuplicateTip
+    TrailingText
+}
+
+/// What is wrong with the text, and the byte where it was noticed.
+@derive(Copy, Eq, Show)
+pub struct ParseError {
+    pub problem: Problem
+    pub offset: u64
+}
+
+/// Where a tip's name stands in the text it was read from.
+@derive(Copy)
+pub struct Name {
+    pub start: u32
+    pub end: u32
+}
+
+pub struct Tree {
+    /// Each node's parent; `parents[i] < i` for all but the root, which has `NO_PARENT`.
+    pub parents: Vec<u32>
+    /// The branch above each node, in the units of the text. The root's is 0.
+    pub lengths: Vec<f64>
+    /// The node of each tip, ascending: tips are numbered in the order of the text.
+    pub tip_nodes: Vec<u32>
+    pub names: Vec<Name>
+}
+
+/// The nodes a valid text of this many bytes can hold: each but the root takes a colon, a digit, and
+/// either a name and a comma or two brackets.
+pub fn nodes_max(bytes: u64) -> u64 { bytes / 4 + 1 }
+
+/// Read one rooted tree. Every branch but the root's needs a length that is finite and not negative.
+/// The root may have length 0 or none: a crown stem belongs to no clade here and is refused.
+pub fn parse(text: [u8]) -> Tree fails { ParseError } {
+    if text.len() > NEWICK_BYTES_MAX { fail ParseError { problem: .TooLarge, offset: NEWICK_BYTES_MAX } }
+    let tree = Tree {
+        parents: Vec.with_capacity(nodes_max(text.len()))
+        lengths: Vec.with_capacity(nodes_max(text.len()))
+        tip_nodes: Vec.with_capacity(nodes_max(text.len()))
+        names: Vec.with_capacity(nodes_max(text.len()))
+    }
+    let open: u32 = NO_PARENT
+    let total: f64 = 0.0
+    let subtree_next = true
+    let at: u64 = 0
+    // Every pass reads at least one byte.
+    while true {
+        if at >= text.len() { fail ParseError { problem: .UnexpectedEnd, offset: at } }
+        let node: u32 = tree.parents.len().to_u32()
+        if subtree_next {
+            tree.parents.push(open)
+            tree.lengths.push(0.0)
+            if text[at] == '(' {
+                open = node
+                at += 1
+                continue
+            }
+            let start = at
+            at = label_end(text, at)?
+            if at == start { fail ParseError { problem: .EmptyTipName, offset: at } }
+            tree.tip_nodes.push(node)
+            tree.names.push(Name { start: start.to_u32(), end: at.to_u32() })
+            subtree_next = false
+        } else if text[at] == ',' && open != NO_PARENT {
+            at += 1
+            subtree_next = true
+            continue
+        } else if text[at] == ')' && open != NO_PARENT {
+            node = open
+            open = tree.parents[node.to_u64()]
+            at += 1
+            // Most clades have no name.
+            if at >= text.len() || text[at] != ':' { at = label_end(text, at)? }
+        } else if text[at] == ';' && open == NO_PARENT {
+            break
+        } else {
+            fail ParseError { problem: .UnexpectedByte, offset: at }
+        }
+        // `node` just ended, and its length follows.
+        let length_start = at
+        let (length, length_end) = read_length(text, at, node == 0)?
+        at = length_end
+        total += length
+        if !total.is_finite() { fail ParseError { problem: .BadLength, offset: length_start } }
+        tree.lengths[node.to_u64()] = length
+    }
+    check_ending(text, at + 1)?
+    if tree.tip_nodes.len() < 2 { fail ParseError { problem: .TooFewTips, offset: at } }
+    check_unique(text, tree.names)?
+    tree
+}
+
+/// The end of the label that starts at `at`, which may be empty. Quotes, comments and white space
+/// are refused rather than guessed at.
+priv fn label_end(text: [u8], at: u64) -> u64 fails { ParseError } {
+    let end = run_end(text, at, .Label)
+    if end < text.len() {
+        match text[end] {
+            '(' | ')' | ',' | ':' | ';' => {}
+            _ => { fail ParseError { problem: .UnsupportedLabel, offset: end } }
+        }
+    }
+    end
+}
+
+/// The branch length at `at` and the byte after it.
+priv fn read_length(text: [u8], at: u64, is_root: bool) -> (f64, u64) fails { ParseError } {
+    if at >= text.len() || text[at] != ':' {
+        if is_root { return (0.0, at) }
+        fail ParseError { problem: .MissingLength, offset: at }
+    }
+    let start = at + 1
+    let end = run_end(text, start, .Number)
+    let length = std.num.parse_f64_bytes(text[start..end]) catch {
+        std.Malformed { .. } => { fail ParseError { problem: .BadLength, offset: start } }
+    }
+    if !length.is_finite() || length < 0.0 { fail ParseError { problem: .BadLength, offset: start } }
+    if is_root && length != 0.0 { fail ParseError { problem: .CrownStem, offset: start } };
+    (length, end)
+}
+
+@derive(Copy, Eq)
+priv enum Run { Label, Number }
+
+// Two tables decide what a byte is, one entry for its high half and one for its low half: the byte
+// is in the set if the entries share a bit. This tests sixteen bytes at a time.
+//
+// The end of a label: ( ) , : ; and the refused [ ] ' " DEL, with all up to the space.
+const LABEL_END_HIGH: [u8; 16] = [1, 1, 2, 4, 0, 8, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0]
+const LABEL_END_LOW: [u8; 16] = [3, 1, 3, 1, 1, 1, 1, 3, 3, 3, 5, 13, 3, 9, 1, 17]
+// The bytes of a number: digits + - . e E.
+const NUMBER_HIGH: [u8; 16] = [0, 0, 1, 2, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const NUMBER_LOW: [u8; 16] = [2, 2, 2, 2, 2, 6, 2, 2, 2, 2, 0, 1, 0, 1, 1, 0]
+
+/// The first byte from `at` that is not part of the run.
+@inline(always)
+priv fn run_end(text: [u8], at: u64, run: Run) -> u64 {
+    let high = std.simd.u8x16.from_array(if run == .Label { LABEL_END_HIGH } else { NUMBER_HIGH })
+    let low = std.simd.u8x16.from_array(if run == .Label { LABEL_END_LOW } else { NUMBER_LOW })
+    let end = at
+    while end < text.len() {
+        let count = std.num.min(text.len() - end, 16)
+        let bytes = if count == 16 { std.simd.u8x16.load(text, end) } else { std.simd.u8x16.load_tail(text, end, ' ') }
+        let class = high.swizzle(bytes >> 4) & low.swizzle(bytes & 15u8)
+        let stops = if run == .Label { class != 0u8 } else { class == 0u8 }
+        let mask = stops.bitmask()
+        if mask != 0 { return std.num.min(end + mask.trailing_zeros().to_u64(), text.len()) }
+        end += count
+    }
+    end
+}
+
+/// Only line ends and blanks may follow the tree.
+priv fn check_ending(text: [u8], start: u64) fails { ParseError } {
+    for at in start..text.len() {
+        match text[at] {
+            ' ' | '\t' | '\r' | '\n' => {}
+            _ => { fail ParseError { problem: .TrailingText, offset: at } }
+        }
+    }
+}
+
+/// A hash table finds a repeated name. Names chosen to collide could make it slow, so after a bounded
+/// number of steps it gives way to sorting.
+priv fn check_unique(text: [u8], names: [Name]) fails { ParseError } {
+    let size: u64 = 1u64 << (65 - names.len().leading_zeros())
+    // The tip plus one in the low half and the high half of its hash above that; 0 is a free place.
+    let table: Vec<u64> = Vec.filled(size, 0)
+    let steps_left = 8 * names.len()
+    for tip in 0..names.len() {
+        let hash = hash_name(text, names[tip])
+        let entry = (hash >> 32 << 32) | (tip + 1)
+        let place = hash & (size - 1)
+        while table[place] != 0 {
+            let other = table[place]
+            if other >> 32 == hash >> 32 && same_name(text, names[(other & 4_294_967_295) - 1], names[tip]) {
+                fail ParseError { problem: .DuplicateTip, offset: names[tip].start.to_u64() }
+            }
+            if steps_left == 0 { return check_unique_sorted(text, names)? }
+            steps_left -= 1
+            place = (place + 1) & (size - 1)
+        }
+        table[place] = entry
+    }
+}
+
+priv fn check_unique_sorted(text: [u8], names: [Name]) fails { ParseError } {
+    let order: Vec<Name> = names.to_vec()
+    order.sort_unstable_by { (a: Name, b: Name) -> Ordering => std.bytes.cmp(name_bytes(text, a), name_bytes(text, b)) }
+    for i in 1..order.len() {
+        if same_name(text, order[i - 1], order[i]) {
+            fail ParseError { problem: .DuplicateTip, offset: std.num.max(order[i - 1].start, order[i].start).to_u64() }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn hash_name(text: [u8], name: Name) -> u64 {
+    let end = name.end.to_u64()
+    let at = name.start.to_u64()
+    let hash: u64 = (end - at) * 0x9E37_79B9_7F4A_7C15
+    while at < end {
+        // The last word may be short; its missing bytes count as 0, and the length tells them apart.
+        let word = if at + 8 <= text.len() { std.bytes.load_u64_le(text, at) } else { load_short(text, at) }
+        if end - at < 8 { word = word & ((1u64 << (8 * (end - at))) - 1) }
+        hash = (hash ^ word) * 0xD6E8_FEB8_6659_FD93
+        hash = hash ^ (hash >> 32)
+        at += 8
+    }
+    hash
+}
+
+priv fn load_short(text: [u8], at: u64) -> u64 {
+    let word: u64 = 0
+    for i in at..text.len() { word = word | (text[i].to_u64() << (8 * (i - at))) }
+    word
+}
+
+priv fn same_name(text: [u8], a: Name, b: Name) -> bool { name_bytes(text, a) == name_bytes(text, b) }
+
+pub fn name_bytes(text: [u8], name: Name) -> [u8] { text[name.start.to_u64()..name.end.to_u64()] }

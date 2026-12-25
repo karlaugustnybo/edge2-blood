@@ -1,0 +1,36 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-14, library: libedge2.dylib }      # arm64
+          - { os: ubuntu-24.04, library: libedge2.so }     # x86-64
+          - { os: ubuntu-24.04-arm, library: libedge2.so } # arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain that workspace.blood names.
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.23
+      - uses: astral-sh/setup-uv@v6
+      # Blood links with Clang and lld on Linux.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: blood check
+      - run: blood test
+      - run: blood lint
+      - run: blood build edge2 --emit cdylib --lto thin --emit-header include/edge2.h -o bin/${{ matrix.library }}
+      - name: The committed header is current
+        run: git diff --exit-code include
+      - run: uv run --no-project --python 3.13 --with numpy==2.5.5 python python/check.py
+      - run: uv run --no-project --python 3.13 --with numpy==2.5.5 python python/bench.py
