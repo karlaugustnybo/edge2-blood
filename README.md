@@ -40,9 +40,9 @@ On x86-64 Blood builds for processors with AVX2 (`x86-64-v3`, from about 2013) u
 
 | platform | status |
 |---|---|
-| macOS arm64 | built and tested |
-| Linux arm64 | built and tested in a container |
-| Linux x86-64 | cross-built on Linux arm64; `python/check.py` passes under emulation, for AVX2 and without it. Not yet built or timed on a real x86-64 machine |
+| macOS arm64 | built and tested on every push |
+| Linux arm64 | built and tested on every push |
+| Linux x86-64 | built and tested on every push, for AVX2; without AVX2, `python/check.py` passed once under emulation |
 | Windows, Intel Mac | not supported |
 
 ## What it reads
