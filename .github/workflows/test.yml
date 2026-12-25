@@ -13,16 +13,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-14, library: libedge2.dylib }      # arm64
+          - { os: macos-15, library: libedge2.dylib }      # arm64
           - { os: ubuntu-24.04, library: libedge2.so }     # x86-64
           - { os: ubuntu-24.04-arm, library: libedge2.so } # arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      # Installs the toolchain that workspace.blood names.
-      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.23
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      # Blood's setup-blood action does not support Linux arm64; its installer does,
+      # and it checks the archive against the release's SHA-256 sums.
+      # Keep the version equal to the one in workspace.blood.
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: 0.0.23
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --root "$HOME/.blood" --version "$BLOOD_VERSION" --repo anomalyco/blood
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: astral-sh/setup-uv@v10.4.2
       # Blood links with Clang and lld on Linux.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang lld
