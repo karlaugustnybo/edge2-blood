@@ -90,6 +90,24 @@ the text to a `Tree`; scoring is per draw. The first version is the straightforw
 - Of the 1.05 ms to read 10,000 tips, about 0.6 is parsing, 0.2 laying out the work, and 0.24 Python
   making the strings of the names.
 
+### Against ARK-IV
+
+ARK-IV's two calculators are written in Python. Milliseconds per draw, on one thread, for trees that are already read:
+
+| tree | draws | independent check | engine | edge2 | times as fast as the check | as the engine |
+|---|---|---|---|---|---|---|
+| 20 tips | 1 | 0.39 | 0.11 | 0.0030 | 129 | 37 |
+| 1,000 tips | 1 | 19.78 | 2.23 | 0.0065 | 3,042 | 342 |
+| 1,000 tips | 1,000 | 20.25 | 2.22 | 0.0019 | 10,657 | 1,169 |
+| 10,000 tips | 1 | 234.60 | 22.25 | 0.0390 | 6,015 | 570 |
+| 10,000 tips | 100 | 227.22 | 22.79 | 0.0209 | 10,872 | 1,090 |
+| 10,000 tips, polytomies | 100 | 106.45 | 15.47 | 0.0239 | 4,454 | 647 |
+
+Both calculators take one draw at a time, check the tree on every call and answer a pandas table, which is part of their
+time. The check is written to be plainly right, not fast: it lists the tips below every branch.
+
+Measured on 26 December 2026 with `python/compare_ark.py --bench`. No comparison with a public library has been made.
+
 ## Licence
 
 [0BSD](LICENSE).
