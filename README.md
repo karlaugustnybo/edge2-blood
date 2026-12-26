@@ -29,7 +29,7 @@ wrapper Python 3.11 or later with NumPy.
 
 ```sh
 blood check && blood test && blood lint
-blood build edge2 --emit cdylib --lto thin --emit-header include/edge2.h -o bin/libedge2.dylib  # .so on Linux
+blood build edge2 --emit cdylib --lto full --emit-header include/edge2.h -o bin/libedge2.dylib  # .so on Linux
 uv run --no-project --with numpy python python/check.py   # against slow, separate Python
 uv run --no-project --with numpy python python/bench.py
 ```
