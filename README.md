@@ -72,16 +72,16 @@ public, and is not needed for anything else.
 ## Speed
 
 Milliseconds on an Apple M1 (macOS, Python 3.13, NumPy 2.5.5), best run, called from Python. "Read" takes
-the text to a `Tree`; scoring is per draw. The first version is the straightforward one this replaced.
+the text to a `Tree`; scoring is per draw.
 
-| tree | draws | read, first | read | score, first | score | score, 4 threads |
-|---|---|---|---|---|---|---|
-| 20 tips | 1 | 0.026 | 0.008 | 0.0039 | 0.0030 | - |
-| 1,000 tips | 1 | 0.701 | 0.092 | 0.0300 | 0.0065 | - |
-| 1,000 tips | 1,000 | 0.751 | 0.093 | 0.0063 | 0.0019 | 0.0009 |
-| 10,000 tips | 1 | 6.893 | 1.054 | 0.2762 | 0.0390 | - |
-| 10,000 tips | 100 | 6.760 | 1.050 | 0.0559 | 0.0187 | 0.0125 |
-| 10,000 tips, polytomies | 100 | 6.013 | 0.694 | 0.0378 | 0.0226 | 0.0129 |
+| tree | draws | read | score | score, 4 threads |
+|---|---|---|---|---|
+| 20 tips | 1 | 0.008 | 0.0030 | - |
+| 1,000 tips | 1 | 0.092 | 0.0065 | - |
+| 1,000 tips | 1,000 | 0.093 | 0.0019 | 0.0009 |
+| 10,000 tips | 1 | 1.054 | 0.0390 | - |
+| 10,000 tips | 100 | 1.050 | 0.0187 | 0.0125 |
+| 10,000 tips, polytomies | 100 | 0.694 | 0.0226 | 0.0129 |
 
 - For 20 tips nearly all the time is the call from Python.
 - Eight draws are scored side by side. What is left is arithmetic: about 24 instructions for each tip and
