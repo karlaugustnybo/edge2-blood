@@ -24,7 +24,7 @@ This is an experiment. It has not been validated for published conservation scor
 
 ## Build and test
 
-Needs Blood 0.0.23 (the version in `workspace.blood`), on Linux also Clang 16 or later and lld, and for the
+Needs Blood 0.0.24 (the version in `workspace.blood`), on Linux also Clang 16 or later and lld, and for the
 wrapper Python 3.11 or later with NumPy.
 
 ```sh
