@@ -22,6 +22,12 @@ ed2, scores = tree.score(np.array([[0.2, 0.4, 0.6]]))  # one row per draw, one c
 
 This is an experiment. It has not been validated for published conservation scores.
 
+## Download
+
+[Releases](https://github.com/karlaugustnybo/edge2-blood/releases) have the built library for macOS arm64, Linux x86-64 and Linux
+arm64, with the C header and the Python wrapper, which finds the library by itself. macOS blocks libraries that a browser
+downloaded; `xattr -dr com.apple.quarantine <folder>` lets this one through.
+
 ## Build and test
 
 Needs Blood 0.0.24 (the version in `workspace.blood`), on Linux also Clang 16 or later and lld, and for the
@@ -66,8 +72,8 @@ fractions: 600 random trees, with errors below one rounding per node on the way,
 trees, where both must read the same tree or refuse with the same problem at the same byte. It also
 compares a digest of the scores of one fixed tree, which has been the same on all three platforms.
 
-`python/compare_ark.py` is optional. It compares with the calculators of ARK-IV, a project that is not
-public, and is not needed for anything else.
+`python/compare_ark.py` is optional. It compares with the calculators of
+[ARK-IV](https://github.com/karlaugustnybo/Ark-IV), and is not needed for anything else.
 
 ## Speed
 

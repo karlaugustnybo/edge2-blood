@@ -1,6 +1,6 @@
 """Optional: compare the library with ARK-IV's own calculators, or time both (--bench).
 
-This needs a checkout of ARK-IV, which is not public, and its Python environment:
+This needs a checkout of ARK-IV (https://github.com/karlaugustnybo/Ark-IV) and its Python environment:
     PYTHONPATH=<checkout> <checkout>/.venv/bin/python python/compare_ark.py
 Nothing else in this repository depends on it.
 """
