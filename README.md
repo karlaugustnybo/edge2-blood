@@ -30,7 +30,7 @@ downloaded; `xattr -dr com.apple.quarantine <folder>` lets this one through.
 
 ## Build and test
 
-Needs Blood 0.0.24 (the version in `workspace.blood`), on Linux also Clang 16 or later and lld, and for the
+Needs Blood 0.0.25 (the version in `workspace.blood`), on Linux also Clang 16 or later and lld, and for the
 wrapper Python 3.11 or later with NumPy.
 
 ```sh
